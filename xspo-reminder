@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""xspo-reminder: get nudged when your wallet is off the current xSPO rotation target.
+
+Reads Hamster's xSPO Delegation API (https://xspoapi.hamster-stake-pool.de, spec at
+/xspo-openapi-doc.json), finds your row by pool ticker and sends a message when:
+
+  - your wallet is not on the current target pool (once per epoch and target)
+  - it still isn't with fewer than XSPO_LAST_CALL_HOURS left in the epoch (last call)
+  - your balance is below the amount you declared in the sheet (once per epoch)
+  - your own pool becomes the target, or is reported unhealthy while it is the target
+  - the API hasn't answered for XSPO_STALE_HOURS (so a short outage stays quiet)
+
+Python 3.9+, standard library only. Configuration is environment variables; see README.md.
+
+  xspo-reminder               normal run (cron or systemd timer)
+  xspo-reminder --dry-run     print the messages, send nothing, keep no state
+  xspo-reminder --show        print your row, the epoch and the target pool health
+  xspo-reminder --fixture F   read a saved /delegation response instead of calling the API
+"""
+import datetime as dt
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+API = os.environ.get("XSPO_API", "https://xspoapi.hamster-stake-pool.de/delegation")
+TICKER = os.environ.get("XSPO_TICKER", "")
+LAST_CALL_HOURS = float(os.environ.get("XSPO_LAST_CALL_HOURS", "24"))
+STALE_HOURS = float(os.environ.get("XSPO_STALE_HOURS", "12"))
+STATE = os.path.expanduser(os.environ.get(
+    "XSPO_STATE", os.path.join(os.environ.get("STATE_DIRECTORY", "~/.local/state/xspo-reminder"),
+                               "state.json")))
+DISCORD_WEBHOOK = os.environ.get("XSPO_DISCORD_WEBHOOK", "")
+NTFY_URL = os.environ.get("XSPO_NTFY_URL", "")  # e.g. https://ntfy.sh/your-private-topic
+
+ARGS = sys.argv[1:]
+DRY = "--dry-run" in ARGS
+SHOW = "--show" in ARGS
+FIXTURE = ARGS[ARGS.index("--fixture") + 1] if "--fixture" in ARGS else None
+UA = "xspo-reminder/1.0 (+https://github.com/jadjei/xspo-reminder)"
+
+
+def log(msg):
+    print(f"{dt.datetime.now().isoformat(timespec='seconds')} {msg}", flush=True)
+
+
+def token():
+    """XSPO_TOKEN, or XSPO_TOKEN_FILE, or a systemd credential named xspo-token."""
+    if os.environ.get("XSPO_TOKEN"):
+        return os.environ["XSPO_TOKEN"].strip()
+    path = os.environ.get("XSPO_TOKEN_FILE")
+    if not path and os.environ.get("CREDENTIALS_DIRECTORY"):
+        path = os.path.join(os.environ["CREDENTIALS_DIRECTORY"], "xspo-token")
+    if path:
+        with open(path) as f:
+            return f.read().strip()
+    raise RuntimeError("no token: set XSPO_TOKEN, XSPO_TOKEN_FILE or a systemd credential xspo-token")
+
+
+def fetch():
+    if FIXTURE:
+        with open(FIXTURE) as f:
+            return json.load(f)
+    req = urllib.request.Request(API, headers={
+        "Authorization": f"Bearer {token()}", "Accept": "application/json", "User-Agent": UA})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:  # first call can be slow (Koios)
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"HTTP {e.code}: {e.read()[:300].decode('utf-8', 'replace')}")
+
+
+def send(title, text):
+    if DRY:
+        print(f"--- {title} ---\n{text}\n")
+        return True
+    sent = False
+    if DISCORD_WEBHOOK:
+        body = json.dumps({"content": f"**{title}**\n{text}",
+                           "allowed_mentions": {"parse": []}}).encode()
+        sent |= _post(DISCORD_WEBHOOK, body, {"Content-Type": "application/json"})
+    if NTFY_URL:
+        sent |= _post(NTFY_URL, text.replace("**", "").encode(),
+                      {"Title": title.encode("ascii", "replace").decode(), "Tags": "ballot_box"})
+    if not DISCORD_WEBHOOK and not NTFY_URL:
+        print(f"{title}: {text}")  # cron mails stdout, or read it in the journal
+        sent = True
+    return sent
+
+
+def _post(url, body, headers):
+    req = urllib.request.Request(url, data=body, headers={"User-Agent": UA, **headers})
+    try:
+        with urllib.request.urlopen(req, timeout=30):
+            return True
+    except Exception as e:
+        log(f"send to {url.split('?')[0][:60]}... failed: {e}")
+        return False
+
+
+def load_state():
+    try:
+        with open(STATE) as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {"sent": [], "last_ok": None}
+
+
+def save_state(state):
+    if DRY:
+        return
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    state["sent"] = state["sent"][-200:]
+    tmp = STATE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(state, f, indent=1)
+    os.replace(tmp, STATE)
+
+
+def parse_time(s):
+    try:
+        return dt.datetime.fromisoformat(s.replace("Z", "+00:00")) if s else None
+    except ValueError:
+        return None
+
+
+def once(state, key, title, text):
+    if key not in state["sent"] and send(title, text):
+        state["sent"].append(key)
+
+
+def main():
+    if not TICKER:
+        print("set XSPO_TICKER to your pool ticker", file=sys.stderr)
+        return 2
+    state = load_state()
+    now = dt.datetime.now(dt.timezone.utc)
+
+    try:
+        data = fetch()["xspo_delegation"]
+    except Exception as e:  # network, auth, 429, 500, bad JSON
+        log(f"fetch failed: {e}")
+        last_ok = parse_time(state.get("last_ok"))
+        if last_ok is None or (now - last_ok).total_seconds() > STALE_HOURS * 3600:
+            once(state, f"stale:{now.date()}", "xSPO reminder: API not answering",
+                 f"No good answer from the xSPO API for over {STALE_HOURS:g}h, so reminders are "
+                 f"paused. Last error: {str(e)[:200]}")
+        save_state(state)
+        return 0
+
+    state["last_ok"] = now.isoformat(timespec="seconds")
+    epoch = data["epoch"]
+    n, target = epoch["number"], epoch.get("target_ticker")
+    end = parse_time(epoch.get("to"))
+    left = (end - now).total_seconds() / 3600 if end else None
+    ends = end.astimezone().strftime("%a %d %b %H:%M %Z") if end else "end time unknown"
+    mine = [m for m in data["delegation"] if (m.get("ticker") or "").upper() == TICKER.upper()]
+
+    if SHOW:
+        print(json.dumps({"epoch": epoch, "hours_left": left, "mine": mine,
+                          "pool_health": data.get("pool_health"), "status": data.get("status")},
+                         indent=1))
+        return 0
+
+    log(f"epoch {n} target {target} mine {[(m['nr'], m['status']) for m in mine]}")
+    if not mine:
+        once(state, f"nomatch:{n}", f"xSPO reminder: no {TICKER} row",
+             f"No row with ticker {TICKER} in the delegation list for epoch {n}. Check XSPO_TICKER.")
+
+    for m in mine:
+        wallet = f"wallet #{m['nr']} ({m['stake_address'][:16]}...)"
+        where = m.get("delegated_to") or "nowhere"
+        if target and m["status"] != "OK":
+            first = f"redelegate:{n}:{target}:{m['nr']}"
+            if first not in state["sent"]:
+                verb = "isn't delegated" if m["status"] == "NOT_DELEGATED" else f"is on {where}"
+                once(state, first, f"xSPO: redelegate to {target}",
+                     f"Epoch {n}: the target is **{target}**, but your {wallet} {verb}. "
+                     f"Redelegate before the epoch ends ({ends}).")
+            elif left is not None and 0 < left < LAST_CALL_HOURS:
+                once(state, f"lastcall:{n}:{target}:{m['nr']}", f"xSPO: last call for {target}",
+                     f"Epoch {n}: your {wallet} is still on {where}, not **{target}**. "
+                     f"About {left:.0f}h left (ends {ends}).")
+        if m.get("uncovered"):
+            once(state, f"uncovered:{n}:{m['nr']}", "xSPO: wallet below declared amount",
+                 f"Epoch {n}: your {wallet} holds {m.get('actual_ada')} ADA, below the "
+                 f"{m.get('declared_ada')} ADA declared in the sheet.")
+
+    if target and target.upper() == TICKER.upper():
+        until = epoch.get("target_until_epoch")
+        once(state, f"ourturn:{n}", f"xSPO: {TICKER} is the target",
+             f"Epoch {n}: **{TICKER}** is the target pool{f' until epoch {until}' if until else ''}.")
+        health = data.get("pool_health") or {}
+        if health.get("healthy") is False:
+            once(state, f"unhealthy:{n}", f"xSPO: {TICKER} reported unhealthy",
+                 f"The xSPO API reports {TICKER} unhealthy while it is the target. "
+                 f"Pledge: {json.dumps(health.get('pledge'))}. Relays: {json.dumps(health.get('relays'))}.")
+
+    save_state(state)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the xSPO rotation reminder every two hours
+
+[Timer]
+OnCalendar=*-*-* 08..22/2:05
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target
