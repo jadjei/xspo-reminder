@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>xSPO Alliance flair maker</title>
+<meta name="description" content="Put the xSPO Alliance ring round your stake pool logo for a profile picture. Runs in your browser; nothing is uploaded.">
+<link rel="icon" href="xspo-logo.png">
+<style>
+  :root { --ink:#1d2330; --muted:#5d6576; --ring:#b9c8e6; --sun:#fde38b; --bg:#fbfaf5; --card:#fff; --accent:#2f5fb3; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--ink); background:var(--bg); }
+  main { max-width:980px; margin:0 auto; padding:32px 20px 48px; }
+  header { display:flex; gap:16px; align-items:center; margin-bottom:24px; }
+  header img { width:72px; height:72px; }
+  h1 { font-size:28px; margin:0; letter-spacing:-.01em; }
+  header p { margin:2px 0 0; color:var(--muted); }
+  .grid { display:grid; grid-template-columns:minmax(0,1fr) 320px; gap:24px; align-items:start; }
+  @media (max-width:760px) { .grid { grid-template-columns:1fr; } }
+  .stage { background:var(--card); border:1px solid #e6e3d8; border-radius:16px; padding:20px; }
+  .previews { display:flex; gap:20px; align-items:flex-end; flex-wrap:wrap; }
+  canvas#out { width:100%; max-width:520px; aspect-ratio:1; border-radius:12px; touch-action:none; cursor:grab;
+    background:repeating-conic-gradient(#eee 0 25%,#fff 0 50%) 0 0/24px 24px; }
+  canvas#out.dragging { cursor:grabbing; }
+  .round { text-align:center; color:var(--muted); font-size:13px; }
+  .round canvas { width:96px; height:96px; border-radius:50%; display:block; margin:0 auto 6px; border:1px solid #ddd; }
+  .round canvas.small { width:48px; height:48px; }
+  .panel { background:var(--card); border:1px solid #e6e3d8; border-radius:16px; padding:20px; display:grid; gap:18px; }
+  label.drop { display:grid; place-items:center; text-align:center; min-height:120px; padding:16px; border:2px dashed var(--ring);
+    border-radius:12px; cursor:pointer; color:var(--muted); background:#f7f9fe; }
+  label.drop.over { border-color:var(--accent); background:#eef3fd; }
+  label.drop strong { color:var(--ink); display:block; }
+  input[type=file] { position:absolute; width:1px; height:1px; opacity:0; }
+  .row { display:grid; gap:6px; }
+  .row span { font-size:14px; font-weight:600; }
+  input[type=range] { width:100%; accent-color:var(--accent); }
+  .inline { display:flex; gap:10px; align-items:center; font-size:14px; }
+  input[type=color] { width:44px; height:32px; border:1px solid #ccc; border-radius:6px; padding:2px; background:#fff; }
+  button { font:inherit; border-radius:10px; border:1px solid var(--accent); padding:10px 14px; cursor:pointer; min-height:44px; }
+  button.primary { background:var(--accent); color:#fff; font-weight:600; }
+  button.ghost { background:#fff; color:var(--accent); }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .buttons { display:grid; gap:10px; }
+  .hint { font-size:13px; color:var(--muted); margin:0; }
+  footer { margin-top:32px; font-size:13px; color:var(--muted); }
+  footer a { color:var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="xspo-logo.png" alt="xSPO Alliance logo">
+    <div>
+      <h1>xSPO Alliance flair maker</h1>
+      <p>Put the xSPO ring round your pool logo for a profile picture. Optional, and yours to use or not.</p>
+    </div>
+  </header>
+
+  <div class="grid">
+    <section class="stage" aria-label="Preview">
+      <canvas id="out" width="1125" height="1125" aria-label="Your flair"></canvas>
+      <div class="previews" style="margin-top:16px">
+        <div class="round"><canvas id="r96" width="192" height="192"></canvas>Profile</div>
+        <div class="round"><canvas id="r48" class="small" width="96" height="96"></canvas>In a feed</div>
+      </div>
+      <p class="hint" style="margin-top:12px">Drag the preview to move your logo inside the ring.</p>
+    </section>
+
+    <section class="panel" aria-label="Controls">
+      <label class="drop" id="drop">
+        <input type="file" id="file" accept="image/png,image/jpeg,image/webp,image/svg+xml">
+        <div><strong>Choose your pool logo</strong>or drop it here. PNG, JPG, WebP or SVG.</div>
+      </label>
+
+      <div class="row">
+        <span>Logo size</span>
+        <input type="range" id="zoom" min="50" max="250" value="100" disabled>
+      </div>
+
+      <div class="row">
+        <span>Behind your logo</span>
+        <div class="inline"><input type="color" id="fill" value="#ffffff"> fills any transparent parts of the logo</div>
+      </div>
+
+      <div class="row">
+        <span>Outside the ring</span>
+        <div class="inline"><input type="color" id="bg" value="#000000">
+          <label class="inline"><input type="checkbox" id="transparent"> transparent</label></div>
+        <p class="hint">X and most sites crop to a circle, so this only shows in the corners where they don't.</p>
+      </div>
+
+      <div class="buttons">
+        <button class="primary" id="dl" disabled>Download flair (1125 px PNG)</button>
+        <button class="ghost" id="dl400" disabled>Download small (400 px)</button>
+        <button class="ghost" id="reset" disabled>Reset position</button>
+      </div>
+      <p class="hint">Everything happens in your browser. Your logo is never uploaded or stored.</p>
+    </section>
+  </div>
+
+  <footer>
+    Made for members of the xSPO Alliance stake pool rotation. Also see
+    <a href="https://github.com/jadjei/xspo-reminder">xspo-reminder</a>, which nudges you when your wallet is off the current target.
+  </footer>
+</main>
+
+<script>
+// Geometry measured from xspo-badge.png (1125 x 1125): the ring is centred at (563, 571)
+// and runs from radius 402 to 519. The logo's edge bisects the ring, so r = 461.
+const SIZE = 1125, CX = 563, CY = 571, R = 461;
+
+const out = document.getElementById("out"), ctx = out.getContext("2d");
+const r96 = document.getElementById("r96"), r48 = document.getElementById("r48");
+const fileIn = document.getElementById("file"), drop = document.getElementById("drop");
+const zoom = document.getElementById("zoom"), fill = document.getElementById("fill");
+const bg = document.getElementById("bg"), transparent = document.getElementById("transparent");
+const btns = ["dl", "dl400", "reset"].map(id => document.getElementById(id));
+
+const badge = new Image();
+badge.src = "xspo-badge.png";
+badge.onload = draw;
+
+let logo = null, dx = 0, dy = 0;
+
+function draw() {
+  ctx.clearRect(0, 0, SIZE, SIZE);
+  if (!transparent.checked) { ctx.fillStyle = bg.value; ctx.fillRect(0, 0, SIZE, SIZE); }
+  ctx.save();
+  ctx.beginPath(); ctx.arc(CX, CY, R, 0, Math.PI * 2); ctx.clip();
+  ctx.fillStyle = fill.value; ctx.fillRect(CX - R, CY - R, 2 * R, 2 * R);
+  if (logo) {
+    // cover the circle, then apply the user's zoom and drag offset
+    const base = (2 * R) / Math.min(logo.width, logo.height);
+    const s = base * (zoom.value / 100), w = logo.width * s, h = logo.height * s;
+    ctx.drawImage(logo, CX - w / 2 + dx, CY - h / 2 + dy, w, h);
+  }
+  ctx.restore();
+  if (badge.complete) ctx.drawImage(badge, 0, 0, SIZE, SIZE);
+  for (const c of [r96, r48]) {
+    const g = c.getContext("2d"); g.clearRect(0, 0, c.width, c.height);
+    g.drawImage(out, 0, 0, c.width, c.height);
+  }
+}
+
+function load(file) {
+  if (!file || !file.type.startsWith("image/")) return;
+  const url = URL.createObjectURL(file), img = new Image();
+  img.onload = () => {
+    logo = img; dx = dy = 0; zoom.value = 100;
+    zoom.disabled = false; btns.forEach(b => b.disabled = false);
+    draw(); URL.revokeObjectURL(url);
+  };
+  img.src = url;
+}
+
+fileIn.addEventListener("change", e => load(e.target.files[0]));
+["dragenter", "dragover"].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove("over"); }));
+drop.addEventListener("drop", e => load(e.dataTransfer.files[0]));
+[zoom, fill, bg, transparent].forEach(el => el.addEventListener("input", draw));
+
+// drag to reposition (pointer events cover mouse and touch)
+let drag = null;
+out.addEventListener("pointerdown", e => {
+  if (!logo) return;
+  drag = { x: e.clientX, y: e.clientY, dx, dy, k: SIZE / out.getBoundingClientRect().width };
+  out.setPointerCapture(e.pointerId); out.classList.add("dragging");
+});
+out.addEventListener("pointermove", e => {
+  if (!drag) return;
+  dx = drag.dx + (e.clientX - drag.x) * drag.k; dy = drag.dy + (e.clientY - drag.y) * drag.k; draw();
+});
+["pointerup", "pointercancel"].forEach(t => out.addEventListener(t, () => { drag = null; out.classList.remove("dragging"); }));
+
+function save(px) {
+  const c = document.createElement("canvas"); c.width = c.height = px;
+  const g = c.getContext("2d"); g.imageSmoothingQuality = "high"; g.drawImage(out, 0, 0, px, px);
+  c.toBlob(b => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(b); a.download = `xspo-flair-${px}.png`; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }, "image/png");
+}
+btns[0].addEventListener("click", () => save(SIZE));
+btns[1].addEventListener("click", () => save(400));
+btns[2].addEventListener("click", () => { dx = dy = 0; zoom.value = 100; draw(); });
+</script>
+</body>
+</html>

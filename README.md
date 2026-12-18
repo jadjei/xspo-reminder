@@ -1,5 +1,8 @@
 # xspo-reminder
 
+**Flair maker:** put the xSPO Alliance ring round your pool logo for a profile picture at
+https://jadjei.github.io/xspo-reminder/ (runs in your browser, nothing is uploaded).
+
 A small reminder for members of the **xSPO** stake pool rotation. It reads
 [Hamster's xSPO Delegation API](https://xspoapi.hamster-stake-pool.de/xspo-openapi-doc.json)
 and tells you when your wallet needs to move, so you delegate in time.
